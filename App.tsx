@@ -13,12 +13,35 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 type TransactionType = 'expense' | 'income';
 type FilterType = 'all' | TransactionType;
+const CATEGORY_ICONS = [
+  'tag-outline',
+  'food-fork-drink',
+  'coffee',
+  'cart-outline',
+  'shopping-outline',
+  'car-outline',
+  'bus',
+  'home-outline',
+  'heart-pulse',
+  'briefcase-outline',
+  'cash-plus',
+  'gift-outline',
+  'airplane',
+  'book-open-variant',
+  'paw-outline',
+  'gamepad-variant-outline',
+  'dots-horizontal-circle-outline',
+  'chart-line',
+] as const;
+type CategoryIcon = typeof CATEGORY_ICONS[number];
+type CategoryOption = { name: string; icon: CategoryIcon };
 
 type Transaction = {
   id: string;
@@ -32,6 +55,7 @@ type Transaction = {
 };
 
 const STORAGE_KEY = '@tidy-money/transactions';
+const CATEGORY_STORAGE_KEY = '@tidy-money/categories';
 const COLORS = {
   blue: '#2878E5',
   deepBlue: '#1763C6',
@@ -41,9 +65,10 @@ const COLORS = {
   background: '#F5F8FC',
   green: '#27A878',
   red: '#E46B70',
+  paleRed: '#FFF0F0',
 };
 
-const categories: Record<TransactionType, Array<{ name: string; icon: Transaction['icon'] }>> = {
+const defaultCategories: Record<TransactionType, CategoryOption[]> = {
   expense: [
     { name: 'Ăn uống', icon: 'food-fork-drink' },
     { name: 'Di chuyển', icon: 'car-outline' },
@@ -79,7 +104,7 @@ function formatTodayLabel() {
   }).format(new Date());
 }
 
-export default function App() {
+function AppContent() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [filter, setFilter] = useState<FilterType>('all');
@@ -87,7 +112,22 @@ export default function App() {
   const [transactionType, setTransactionType] = useState<TransactionType>('expense');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
-  const [category, setCategory] = useState(categories.expense[0].name);
+  const [category, setCategory] = useState(defaultCategories.expense[0].name);
+  const [customCategories, setCustomCategories] = useState<Record<TransactionType, CategoryOption[]>>({
+    expense: [],
+    income: [],
+  });
+  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
+  const [categoryDraft, setCategoryDraft] = useState('');
+  const [categoryIcon, setCategoryIcon] = useState<CategoryIcon>('tag-outline');
+
+  const availableCategories = useMemo(
+    () => ({
+      expense: [...defaultCategories.expense, ...customCategories.expense],
+      income: [...defaultCategories.income, ...customCategories.income],
+    }),
+    [customCategories],
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -95,11 +135,30 @@ export default function App() {
     async function loadTransactions() {
       try {
         const saved = await AsyncStorage.getItem(STORAGE_KEY);
+        const savedCategories = await AsyncStorage.getItem(CATEGORY_STORAGE_KEY);
         const loadedTransactions = saved ? JSON.parse(saved) as Transaction[] : [];
         if (!Array.isArray(loadedTransactions)) {
           throw new Error('Dữ liệu giao dịch không đúng định dạng.');
         }
-        if (isMounted) setTransactions(loadedTransactions);
+        const loadedCategories = savedCategories
+          ? JSON.parse(savedCategories) as Record<TransactionType, CategoryOption[]>
+          : { expense: [], income: [] };
+        if (
+          !loadedCategories
+          || !Array.isArray(loadedCategories.expense)
+          || !Array.isArray(loadedCategories.income)
+          || [...loadedCategories.expense, ...loadedCategories.income].some(
+            (item) => !item
+              || typeof item.name !== 'string'
+              || !CATEGORY_ICONS.includes(item.icon),
+          )
+        ) {
+          throw new Error('Dữ liệu danh mục không đúng định dạng.');
+        }
+        if (isMounted) {
+          setTransactions(loadedTransactions);
+          setCustomCategories(loadedCategories);
+        }
       } catch (error) {
         console.error('Không thể tải lịch sử giao dịch:', error);
         if (isMounted) {
@@ -138,10 +197,45 @@ export default function App() {
 
   function openAddForm(type: TransactionType = 'expense') {
     setTransactionType(type);
-    setCategory(categories[type][0].name);
+    setCategory(availableCategories[type][0].name);
     setAmount('');
     setNote('');
+    setIsCreatingCategory(false);
+    setCategoryDraft('');
+    setCategoryIcon('tag-outline');
     setIsAddVisible(true);
+  }
+
+  async function saveCustomCategory() {
+    const name = categoryDraft.trim();
+    if (!name) {
+      Alert.alert('Chưa có tên danh mục', 'Nhập tên danh mục bạn muốn tạo nhé.');
+      return;
+    }
+
+    if (availableCategories[transactionType].some(
+      (item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
+    )) {
+      Alert.alert('Danh mục đã tồn tại', 'Hãy chọn một tên khác cho danh mục này.');
+      return;
+    }
+
+    const newCategory: CategoryOption = { name, icon: categoryIcon };
+    const updatedCategories = {
+      ...customCategories,
+      [transactionType]: [...customCategories[transactionType], newCategory],
+    };
+    try {
+      await AsyncStorage.setItem(CATEGORY_STORAGE_KEY, JSON.stringify(updatedCategories));
+      setCustomCategories(updatedCategories);
+      setCategory(name);
+      setCategoryDraft('');
+      setCategoryIcon('tag-outline');
+      setIsCreatingCategory(false);
+    } catch (error) {
+      console.error('Không thể lưu danh mục:', error);
+      Alert.alert('Chưa lưu được danh mục', 'Vui lòng thử tạo danh mục lại.');
+    }
   }
 
   async function saveTransaction() {
@@ -151,8 +245,8 @@ export default function App() {
       return;
     }
 
-    const selectedCategory = categories[transactionType].find((item) => item.name === category)
-      ?? categories[transactionType][0];
+    const selectedCategory = availableCategories[transactionType].find((item) => item.name === category)
+      ?? availableCategories[transactionType][0];
     const now = new Date();
     const transaction: Transaction = {
       id: `${now.getTime()}`,
@@ -181,23 +275,24 @@ export default function App() {
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="dark" />
-      <View style={styles.appHeader}>
-        <View style={styles.brand}>
-          <View style={styles.brandMark}>
-            <MaterialCommunityIcons name="wallet-plus-outline" size={20} color="#FFFFFF" />
+      <View style={styles.mainContent}>
+        <View style={styles.appHeader}>
+          <View style={styles.brand}>
+            <View style={styles.brandMark}>
+              <MaterialCommunityIcons name="wallet-plus-outline" size={20} color="#FFFFFF" />
+            </View>
+            <Text style={styles.brandName}>Tidy<Text style={styles.brandAccent}> Money</Text></Text>
           </View>
-          <Text style={styles.brandName}>tidy<Text style={styles.brandAccent}> money</Text></Text>
+          <View style={styles.headerAction}>
+            <MaterialCommunityIcons name="bell-outline" size={21} color={COLORS.ink} />
+            <View style={styles.notificationDot} />
+          </View>
         </View>
-        <View style={styles.headerAction}>
-          <MaterialCommunityIcons name="bell-outline" size={21} color={COLORS.ink} />
-          <View style={styles.notificationDot} />
-        </View>
-      </View>
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+        >
         <View style={styles.pageHeading}>
           <View>
             <Text style={styles.pageTitle}>Giao dịch</Text>
@@ -227,14 +322,18 @@ export default function App() {
                 <View style={[styles.summaryDot, { backgroundColor: '#78E4BC' }]} />
                 <Text style={styles.summaryLabel}>Thu nhập</Text>
               </View>
-              <Text style={styles.summaryValue}>+ {formatMoney(totals.income)}</Text>
+              <Text style={[styles.summaryValue, styles.summaryValueIncome]}>
+                + {formatMoney(totals.income)}
+              </Text>
             </View>
             <View style={styles.summaryItem}>
               <View style={styles.summaryLabelRow}>
                 <View style={[styles.summaryDot, { backgroundColor: '#FFB0B4' }]} />
                 <Text style={styles.summaryLabel}>Chi tiêu</Text>
               </View>
-              <Text style={styles.summaryValue}>− {formatMoney(totals.expense)}</Text>
+              <Text style={[styles.summaryValue, styles.summaryValueExpense]}>
+                − {formatMoney(totals.expense)}
+              </Text>
             </View>
           </View>
         </View>
@@ -252,7 +351,7 @@ export default function App() {
             ['all', 'Tất cả'],
             ['expense', 'Chi tiêu'],
             ['income', 'Thu nhập'],
-          ] as Array<[FilterType, string]>).map(([value, label]) => (
+          ] as [FilterType, string][]).map(([value, label]) => (
             <Pressable
               key={value}
               onPress={() => setFilter(value)}
@@ -260,7 +359,12 @@ export default function App() {
               accessibilityRole="button"
               accessibilityState={{ selected: filter === value }}
             >
-              <Text style={[styles.filterText, filter === value && styles.filterTextActive]}>
+              <Text style={[
+                styles.filterText,
+                filter === value && styles.filterTextActive,
+                filter === 'expense' && value === 'expense' && styles.filterTextExpense,
+                filter === 'income' && value === 'income' && styles.filterTextIncome,
+              ]}>
                 {label}
               </Text>
             </Pressable>
@@ -289,7 +393,7 @@ export default function App() {
                   <MaterialCommunityIcons
                     name={transaction.icon}
                     size={21}
-                    color={transaction.type === 'income' ? COLORS.green : COLORS.blue}
+                    color={transaction.type === 'income' ? COLORS.green : COLORS.red}
                   />
                 </View>
                 <View style={styles.transactionInfo}>
@@ -314,43 +418,45 @@ export default function App() {
             <Text style={styles.emptyCaption}>Thêm khoản thu hoặc chi đầu tiên của bạn nhé.</Text>
           </View>
         )}
-      </ScrollView>
+        </ScrollView>
 
-      <Pressable
-        onPress={() => openAddForm()}
-        style={styles.fab}
-        accessibilityRole="button"
-        accessibilityLabel="Thêm giao dịch"
-        android_ripple={{ color: '#5D9DF1', borderless: true }}
-      >
-        <MaterialCommunityIcons name="plus" size={27} color="#FFFFFF" />
-        <Text style={styles.fabText}>Thêm giao dịch</Text>
-      </Pressable>
-
-      <View style={styles.bottomBar}>
-        {[
-          { label: 'Tổng quan', icon: 'view-dashboard-outline' as const },
-          { label: 'Giao dịch', icon: 'swap-horizontal' as const },
-          { label: 'Ngân sách', icon: 'chart-box-outline' as const },
-          { label: 'Cá nhân', icon: 'account-circle-outline' as const },
-        ].map((item, index) => (
-          <Pressable
-            key={item.label}
-            style={styles.navItem}
-            disabled={index !== 1}
-            accessibilityRole="button"
-            accessibilityState={{ selected: index === 1, disabled: index !== 1 }}
-            android_ripple={{ color: '#EFF5FC', borderless: true }}
-          >
-            <MaterialCommunityIcons
-              name={item.icon}
-              size={21}
-              color={index === 1 ? COLORS.blue : '#9AA8BA'}
-            />
-            <Text style={[styles.navLabel, index === 1 && styles.navLabelActive]}>{item.label}</Text>
-          </Pressable>
-        ))}
+        <TouchableOpacity
+          onPress={() => openAddForm()}
+          style={styles.fab}
+          accessibilityRole="button"
+          accessibilityLabel="Thêm giao dịch"
+          activeOpacity={0.75}
+        >
+          <MaterialCommunityIcons name="plus" size={27} color="#FFFFFF" />
+        </TouchableOpacity>
       </View>
+
+      <SafeAreaView style={styles.bottomSafeArea} edges={['bottom']}>
+        <View style={styles.bottomBar}>
+          {[
+            { label: 'Tổng quan', icon: 'view-dashboard-outline' as const },
+            { label: 'Giao dịch', icon: 'swap-horizontal' as const },
+            { label: 'Ngân sách', icon: 'chart-box-outline' as const },
+            { label: 'Cá nhân', icon: 'account-circle-outline' as const },
+          ].map((item, index) => (
+            <Pressable
+              key={item.label}
+              style={styles.navItem}
+              disabled={index !== 1}
+              accessibilityRole="button"
+              accessibilityState={{ selected: index === 1, disabled: index !== 1 }}
+              android_ripple={{ color: '#EFF5FC', borderless: true }}
+            >
+              <MaterialCommunityIcons
+                name={item.icon}
+                size={21}
+                color={index === 1 ? COLORS.blue : '#9AA8BA'}
+              />
+              <Text style={[styles.navLabel, index === 1 && styles.navLabelActive]}>{item.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </SafeAreaView>
 
       <Modal
         visible={isAddVisible}
@@ -389,16 +495,19 @@ export default function App() {
                 {([
                   ['expense', 'Chi tiêu', 'arrow-top-right'],
                   ['income', 'Thu nhập', 'arrow-bottom-left'],
-                ] as Array<[TransactionType, string, Transaction['icon']]>).map(([type, label, icon]) => (
+                ] as [TransactionType, string, Transaction['icon']][]).map(([type, label, icon]) => (
                   <Pressable
                     key={type}
                     onPress={() => {
                       setTransactionType(type);
-                      setCategory(categories[type][0].name);
+                      setCategory(availableCategories[type][0].name);
+                      setCategoryIcon('tag-outline');
+                      setIsCreatingCategory(false);
+                      setCategoryDraft('');
                     }}
                     style={[
                       styles.typeOption,
-                      transactionType === type && styles.typeOptionActive,
+                      transactionType === type && type === 'expense' && styles.typeOptionExpense,
                       transactionType === type && type === 'income' && styles.typeOptionIncome,
                     ]}
                     accessibilityRole="button"
@@ -420,7 +529,7 @@ export default function App() {
               <Text style={styles.inputLabel}>Số tiền</Text>
               <View style={styles.amountInputWrap}>
                 <TextInput
-                  value={amount}
+                  value={amount ? Number(amount).toLocaleString('vi-VN') : ''}
                   onChangeText={(value) => setAmount(value.replace(/[^\d]/g, ''))}
                   placeholder="0"
                   placeholderTextColor="#AAB6C5"
@@ -433,13 +542,15 @@ export default function App() {
 
               <Text style={styles.inputLabel}>Danh mục</Text>
               <View style={styles.categoryGrid}>
-                {categories[transactionType].map((item) => (
+                {availableCategories[transactionType].map((item) => (
                   <Pressable
                     key={item.name}
                     onPress={() => setCategory(item.name)}
                     style={[
                       styles.categoryOption,
-                      category === item.name && styles.categoryOptionActive,
+                      category === item.name && (transactionType === 'expense'
+                        ? styles.categoryOptionExpense
+                        : styles.categoryOptionIncome),
                     ]}
                     accessibilityRole="button"
                     accessibilityState={{ selected: category === item.name }}
@@ -447,14 +558,30 @@ export default function App() {
                     <MaterialCommunityIcons
                       name={item.icon}
                       size={17}
-                      color={category === item.name ? COLORS.blue : COLORS.muted}
+                      color={category === item.name
+                        ? transactionType === 'expense' ? COLORS.red : COLORS.green
+                        : COLORS.muted}
                     />
                     <Text style={[
                       styles.categoryText,
-                      category === item.name && styles.categoryTextActive,
+                      category === item.name && (transactionType === 'expense'
+                        ? styles.categoryTextExpense
+                        : styles.categoryTextIncome),
                     ]}>{item.name}</Text>
                   </Pressable>
                 ))}
+                <Pressable
+                  onPress={() => {
+                    setCategoryDraft('');
+                    setCategoryIcon('tag-outline');
+                    setIsCreatingCategory(true);
+                  }}
+                  style={styles.addCategoryOption}
+                  accessibilityRole="button"
+                >
+                  <MaterialCommunityIcons name="plus" size={17} color={COLORS.blue} />
+                  <Text style={styles.addCategoryText}>Tạo danh mục</Text>
+                </Pressable>
               </View>
 
               <Text style={styles.inputLabel}>Ghi chú <Text style={styles.optionalText}>· không bắt buộc</Text></Text>
@@ -483,8 +610,105 @@ export default function App() {
             </ScrollView>
           </View>
         </KeyboardAvoidingView>
+        {isCreatingCategory && (
+          <View style={styles.categoryModalOverlay}>
+            <Pressable
+              style={styles.categoryModalScrim}
+              onPress={() => setIsCreatingCategory(false)}
+              accessibilityRole="button"
+              accessibilityLabel="Đóng tạo danh mục"
+            />
+            <View style={styles.categoryModal}>
+              <View style={styles.categoryModalHeader}>
+                <View>
+                  <Text style={styles.categoryModalTitle}>Tạo danh mục</Text>
+                  <Text style={styles.categoryModalSubtitle}>
+                    Chọn tên và biểu tượng bạn thích.
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => setIsCreatingCategory(false)}
+                  style={styles.closeButton}
+                  accessibilityRole="button"
+                  accessibilityLabel="Đóng"
+                >
+                  <MaterialCommunityIcons name="close" size={20} color={COLORS.muted} />
+                </Pressable>
+              </View>
+              <TextInput
+                value={categoryDraft}
+                onChangeText={setCategoryDraft}
+                placeholder="Tên danh mục mới"
+                placeholderTextColor="#AAB6C5"
+                style={styles.categoryNameInput}
+                maxLength={24}
+                returnKeyType="done"
+                accessibilityLabel="Tên danh mục mới"
+              />
+              <Text style={styles.categoryPickerLabel}>Biểu tượng</Text>
+              <ScrollView
+                style={styles.categoryIconScroll}
+                contentContainerStyle={styles.categoryIconGrid}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+              >
+                {CATEGORY_ICONS.map((icon) => (
+                  <Pressable
+                    key={icon}
+                    onPress={() => setCategoryIcon(icon)}
+                    style={[
+                      styles.categoryIconOption,
+                      categoryIcon === icon && (transactionType === 'expense'
+                        ? styles.categoryIconOptionExpense
+                        : styles.categoryIconOptionIncome),
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Chọn biểu tượng ${icon}`}
+                    accessibilityState={{ selected: categoryIcon === icon }}
+                  >
+                    <MaterialCommunityIcons
+                      name={icon}
+                      size={20}
+                      color={categoryIcon === icon
+                        ? transactionType === 'expense' ? COLORS.red : COLORS.green
+                        : COLORS.muted}
+                    />
+                  </Pressable>
+                ))}
+              </ScrollView>
+              <View style={styles.categoryModalActions}>
+                <Pressable
+                  onPress={() => setIsCreatingCategory(false)}
+                  style={styles.categoryCancelButton}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.categoryCancelText}>Hủy</Text>
+                </Pressable>
+                <Pressable
+                  onPress={saveCustomCategory}
+                  style={[
+                    styles.categorySaveButton,
+                    transactionType === 'income' && styles.saveButtonIncome,
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.saveButtonText}>Tạo danh mục</Text>
+                  <MaterialCommunityIcons name="check" size={18} color="#FFFFFF" />
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        )}
       </Modal>
     </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <AppContent />
+    </SafeAreaProvider>
   );
 }
 
@@ -492,6 +716,13 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: COLORS.background,
+  },
+  mainContent: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+  },
+  bottomSafeArea: {
+    backgroundColor: '#FFFFFF',
   },
   appHeader: {
     height: 58,
@@ -654,6 +885,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginTop: 5,
   },
+  summaryValueIncome: {
+    color: '#A2F0D4',
+  },
+  summaryValueExpense: {
+    color: '#FFC1C4',
+  },
   listHeading: {
     flexDirection: 'row',
     alignItems: 'flex-end',
@@ -708,6 +945,12 @@ const styles = StyleSheet.create({
     color: COLORS.blue,
     fontWeight: '700',
   },
+  filterTextExpense: {
+    color: COLORS.red,
+  },
+  filterTextIncome: {
+    color: COLORS.green,
+  },
   transactionList: {
     backgroundColor: '#FFFFFF',
     borderRadius: 19,
@@ -741,7 +984,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#E8F8F1',
   },
   expenseIcon: {
-    backgroundColor: '#EAF3FF',
+    backgroundColor: COLORS.paleRed,
   },
   transactionInfo: {
     flex: 1,
@@ -765,7 +1008,7 @@ const styles = StyleSheet.create({
     color: COLORS.green,
   },
   expenseText: {
-    color: COLORS.ink,
+    color: COLORS.red,
   },
   loadingState: {
     minHeight: 150,
@@ -806,24 +1049,18 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 22,
     bottom: 83,
-    height: 50,
-    flexDirection: 'row',
+    width: 56,
+    height: 56,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 17,
-    borderRadius: 17,
+    borderRadius: 28,
+    overflow: 'hidden',
     backgroundColor: COLORS.blue,
     shadowColor: COLORS.blue,
     shadowOpacity: 0.3,
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 5 },
     elevation: 6,
-  },
-  fabText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '700',
   },
   bottomBar: {
     minHeight: 66,
@@ -918,8 +1155,8 @@ const styles = StyleSheet.create({
     borderRadius: 13,
     backgroundColor: '#F2F5F9',
   },
-  typeOptionActive: {
-    backgroundColor: COLORS.blue,
+  typeOptionExpense: {
+    backgroundColor: COLORS.red,
   },
   typeOptionIncome: {
     backgroundColor: COLORS.green,
@@ -981,18 +1218,160 @@ const styles = StyleSheet.create({
     borderRadius: 11,
     backgroundColor: '#FFFFFF',
   },
-  categoryOptionActive: {
-    borderColor: '#A8CCFA',
-    backgroundColor: '#F0F6FF',
+  categoryOptionExpense: {
+    borderColor: '#F0B4B7',
+    backgroundColor: COLORS.paleRed,
+  },
+  categoryOptionIncome: {
+    borderColor: '#A8DCC8',
+    backgroundColor: '#EFFAF5',
+  },
+  categoryTextExpense: {
+    color: COLORS.red,
+    fontWeight: '700',
+  },
+  categoryTextIncome: {
+    color: COLORS.green,
+    fontWeight: '700',
+  },
+  addCategoryOption: {
+    minWidth: '45%',
+    minHeight: 38,
+    flexGrow: 1,
+    flexBasis: '48%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#B9D2F2',
+    borderRadius: 11,
+    backgroundColor: '#F7FAFF',
+  },
+  addCategoryText: {
+    color: COLORS.blue,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  categoryModalOverlay: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 22,
+  },
+  categoryModalScrim: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(17,35,59,0.42)',
+  },
+  categoryModal: {
+    width: '100%',
+    maxWidth: 420,
+    maxHeight: '82%',
+    padding: 20,
+    borderRadius: 22,
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#102845',
+    shadowOpacity: 0.18,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 12,
+  },
+  categoryModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 18,
+  },
+  categoryModalTitle: {
+    color: COLORS.ink,
+    fontSize: 20,
+    fontWeight: '800',
+  },
+  categoryModalSubtitle: {
+    color: COLORS.muted,
+    fontSize: 12,
+    marginTop: 4,
+  },
+  categoryNameInput: {
+    width: '100%',
+    height: 46,
+    color: COLORS.ink,
+    fontSize: 13,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#E5EBF2',
+    borderRadius: 11,
+    marginBottom: 16,
+  },
+  categoryPickerLabel: {
+    color: COLORS.ink,
+    fontSize: 11,
+    fontWeight: '700',
+    marginBottom: 9,
+  },
+  categoryIconScroll: {
+    flexGrow: 0,
+    maxHeight: 230,
+    marginBottom: 17,
+  },
+  categoryIconGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-start',
+    gap: 8,
+  },
+  categoryIconOption: {
+    width: 38,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: '#E8EDF3',
+    backgroundColor: '#FFFFFF',
+  },
+  categoryIconOptionExpense: {
+    borderColor: '#F0B4B7',
+    backgroundColor: COLORS.paleRed,
+  },
+  categoryIconOptionIncome: {
+    borderColor: '#A8DCC8',
+    backgroundColor: '#EFFAF5',
+  },
+  categoryModalActions: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  categoryCancelButton: {
+    minWidth: 76,
+    height: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 13,
+    backgroundColor: '#F1F4F8',
+  },
+  categoryCancelText: {
+    color: COLORS.muted,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  categorySaveButton: {
+    flex: 1,
+    height: 46,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    borderRadius: 13,
+    backgroundColor: COLORS.red,
   },
   categoryText: {
     color: COLORS.muted,
     fontSize: 11,
     fontWeight: '600',
-  },
-  categoryTextActive: {
-    color: COLORS.blue,
-    fontWeight: '700',
   },
   optionalText: {
     color: '#A0ACBB',
@@ -1016,7 +1395,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     borderRadius: 14,
-    backgroundColor: COLORS.blue,
+    backgroundColor: COLORS.red,
   },
   saveButtonIncome: {
     backgroundColor: COLORS.green,
